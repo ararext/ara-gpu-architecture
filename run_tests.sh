@@ -6,21 +6,36 @@ cd "$(dirname "$0")"
 
 SRC="rtl/alu.v rtl/register_file.v rtl/program_counter.v rtl/instruction_memory.v \
 rtl/control_unit.v rtl/cpu_top.v rtl/cpu_pipelined.v"
+# Segment 3 reuses the Segment 1 modules and adds four files.
+SRC3="rtl/alu.v rtl/register_file.v rtl/program_counter.v rtl/instruction_memory.v \
+rtl/control_unit.v rtl/shared_memory.v rtl/pe_lane.v rtl/dispatch_unit.v rtl/pe_array.v"
 FAILED=0
 
 run() {   # run <title> <iverilog args...>
     local title="$1"; shift
     iverilog -g2012 -o sim/_run.vvp "$@" || { echo "COMPILE ERROR: $title"; FAILED=1; return; }
     local out; out=$(vvp sim/_run.vvp 2>&1 | grep -v "Not enough words")
-    echo "$out" | grep -E "===|PASS|FAIL|CPU|single|pipelined|Program"  # show the interesting lines
+    echo "$out" | grep -E "===|PASS|FAIL|CPU|single|pipelined|Program|SIMD|result"  # show the interesting lines
     echo "$out" | grep -qE "FAIL|FAILURE|TIMEOUT" && FAILED=1
     echo
+}
+
+simd() {  # simd <name> <data.hex> <lanes> <pc width> <expected cycles> <expected conflicts> <result address>
+    python3 tools/simd_ref.py "sim/$1.hex" "$2" "$3" "sim/$1.exp" > /dev/null || { echo "REFERENCE MODEL ERROR: $1"; FAILED=1; return; }
+    run "PE array: $1" $SRC3 tb/pe_array_tb.v \
+        -Ppe_array_tb.NAME=\"$1\" -Ppe_array_tb.PROG=\"sim/$1.hex\" -Ppe_array_tb.DATA=\"$2\" \
+        -Ppe_array_tb.EXPECT=\"sim/$1.exp\" -Ppe_array_tb.LANES=$3 -Ppe_array_tb.PCW=$4 \
+        -Ppe_array_tb.EXP_CYCLES=$5 -Ppe_array_tb.EXP_CONFLICTS=$6 -Ppe_array_tb.SHOW=$7 \
+        -Ppe_array_tb.TRACE=0
 }
 
 echo "##### Assembling programs #####"
 python3 tools/asm.py programs/segment1.asm      sim/program.hex
 python3 tools/asm.py programs/hazard_chain.asm  sim/hazard_chain.hex
 python3 tools/asm.py programs/independent.asm   sim/independent.hex
+for p in vector_add scale_add bank_conflict scalar_vector_add; do
+    python3 tools/asm.py programs/$p.asm sim/$p.hex
+done
 echo
 
 echo "##### Segment 1 unit + integration tests #####"
@@ -41,6 +56,17 @@ run "independent" $SRC tb/pipeline_tb.v \
     -Ppipeline_tb.NAME=\"independent\" -Ppipeline_tb.PROG=\"sim/independent.hex\" \
     -Ppipeline_tb.E0=9 -Ppipeline_tb.E1=3 -Ppipeline_tb.E2=1 -Ppipeline_tb.E3=1 \
     -Ppipeline_tb.HAS_HAZARDS=0
+
+echo "##### Segment 3 unit tests #####"
+run "Shared memory" rtl/shared_memory.v tb/shared_memory_tb.v
+run "PE lane"       rtl/alu.v rtl/register_file.v rtl/pe_lane.v tb/pe_lane_tb.v
+
+echo "##### Segment 3 PE array (RTL memory vs Python reference model) #####"
+#    name              initial memory            lanes pcw cycles conflicts show
+simd vector_add        programs/vec_data.hex     4     4   8      0         8
+simd scale_add         programs/vec_data.hex     4     4   10     0         8
+simd bank_conflict     programs/gather_data.hex  4     4   15     6         15
+simd scalar_vector_add programs/vec_data.hex     1     5   25     0         8
 
 rm -f sim/_run.vvp
 if [ "$FAILED" -eq 0 ]; then echo "########## ALL SUITES PASSED ##########"; else echo "########## SOMETHING FAILED ##########"; exit 1; fi

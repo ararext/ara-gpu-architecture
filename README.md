@@ -15,7 +15,9 @@ That distinction is intentional and documented — see `docs/`.
 - [x] **Segment 2 — Pipelining + hazard handling**: 4-stage pipeline (IF/ID/EX/WB)
       with selectable no-protection / stall / forwarding modes, performance counters,
       and a mini assembler — see `docs/segment2_notes.md`.
-- [ ] Segment 3 — SIMD PE array
+- [x] **Segment 3 — SIMD PE array**: one shared fetch/decode driving 4 lanes in
+      lockstep, banked shared memory with an arbiter, LID/LD/ST instructions, and a
+      Python reference model — see `docs/segment3_notes.md`.
 - [ ] Segment 4 — GPU execution model (FSM, FIFO, thread masking)
 - [ ] Segment 5 — Graphics & rasterization
 - [ ] Segment 6 — Verification / regression suite
@@ -25,12 +27,17 @@ That distinction is intentional and documented — see `docs/`.
 
 ```
 gpu-project/
-├── rtl/      Verilog source: alu, register_file, program_counter, instruction_memory,
-│             control_unit, cpu_top (Segment 1 single-cycle), cpu_pipelined (Segment 2)
-├── tb/       Testbenches: unit tests, single-cycle integration test, pipeline_tb
-├── programs/ Test programs in readable assembly (.asm)
+├── rtl/      Verilog source
+│             Segment 1: alu, register_file, program_counter, instruction_memory,
+│                        control_unit, cpu_top (single-cycle)
+│             Segment 2: cpu_pipelined
+│             Segment 3: shared_memory, pe_lane, dispatch_unit, pe_array
+├── tb/       Testbenches: unit tests, cpu_tb, pipeline_tb, shared_memory_tb,
+│             pe_lane_tb, pe_array_tb
+├── programs/ Test programs in readable assembly (.asm) and memory images (.hex)
 ├── tools/    asm.py — assembler (.asm -> .hex)
-├── sim/      Assembled .hex programs and generated waveforms (gitignored)
+│             simd_ref.py — golden reference model for the PE array
+├── sim/      Assembled .hex programs, expected images, waveforms (generated)
 ├── docs/     Program listings, checkpoint notes, design decisions
 └── run_tests.sh   One-command regression: assemble + run every testbench
 ```
@@ -45,11 +52,17 @@ Opcodes: `1`=ADD `2`=SUB `3`=MUL `4`=AND `5`=OR `6`=XOR `7`=SHL `8`=SHR
 `9`=CMP `A`=MOVI `F`=HALT. Full bit-by-bit breakdown of the sample program
 is in `docs/program_listing.md`.
 
+PE array only (Segment 3): `B`=LID (rd = lane ID), `C`=LD (`LD Rd, [Rs+imm]`),
+`D`=ST (`ST Rs, [Rb+imm]`, data register in the rd field). The Segment 1/2 CPUs
+treat these as NOP.
+
 ## Quick start (runs everything)
 
 ```bash
 bash run_tests.sh
 ```
+
+The last line should read `ALL SUITES PASSED`.
 
 ## Building and running the testbenches individually
 
@@ -71,9 +84,19 @@ iverilog -g2012 -o sim/cpu_tb.vvp \
     rtl/instruction_memory.v rtl/control_unit.v rtl/cpu_top.v \
     tb/cpu_tb.v
 vvp sim/cpu_tb.vvp
+
+# Segment 3: vector add on 4 lanes, with a cycle-by-cycle trace
+python3 tools/asm.py programs/vector_add.asm sim/vector_add.hex
+python3 tools/simd_ref.py sim/vector_add.hex programs/vec_data.hex 4 sim/vector_add.exp
+iverilog -g2012 -o sim/pe_array.vvp \
+    rtl/alu.v rtl/register_file.v rtl/program_counter.v \
+    rtl/instruction_memory.v rtl/control_unit.v rtl/shared_memory.v \
+    rtl/pe_lane.v rtl/dispatch_unit.v rtl/pe_array.v \
+    tb/pe_array_tb.v
+vvp -n sim/pe_array.vvp
 ```
 
-All three currently pass (`run_tests.sh` also runs the Segment 2 pipeline tests). View waveforms with `gtkwave sim/cpu_tb.vcd` after
+All suites currently pass. View waveforms with `gtkwave sim/cpu_tb.vcd` after
 running (the `.vcd` files are generated locally and gitignored).
 
 ## Toolchain

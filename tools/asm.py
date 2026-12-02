@@ -12,13 +12,19 @@ Syntax (one instruction per line, ';' starts a comment):
     CMP  Rs1, Rs2
     NOP
     HALT
+
+Segment 3 additions (PE array only; the Segment 1/2 CPUs treat them as NOP):
+    LID  Rd             ; Rd = this lane's ID (0..N-1)
+    LD   Rd, [Rs+imm]   ; Rd = mem[Rs + imm]      imm is 0..15, "[Rs]" means +0
+    ST   Rs, [Rb+imm]   ; mem[Rb + imm] = Rs      Rs is encoded in the rd field
 """
+import re
 import sys
 
 OPCODES = {
     "NOP": 0x0, "ADD": 0x1, "SUB": 0x2, "MUL": 0x3, "AND": 0x4,
     "OR": 0x5, "XOR": 0x6, "SHL": 0x7, "SHR": 0x8, "CMP": 0x9,
-    "MOVI": 0xA, "HALT": 0xF,
+    "MOVI": 0xA, "LID": 0xB, "LD": 0xC, "ST": 0xD, "HALT": 0xF,
 }
 REG_OPS = {"ADD", "SUB", "MUL", "AND", "OR", "XOR", "SHL", "SHR"}
 
@@ -30,7 +36,21 @@ def reg(token, line_no):
     return int(token[1])
 
 
+def mem_operand(token, line_no):
+    """Parse '[Rs+imm]' or '[Rs]' and return (register number, offset)."""
+    m = re.fullmatch(r"\[(\w+)(?:\+(\w+))?\]", token)
+    if not m:
+        raise ValueError(f"line {line_no}: bad memory operand '{token}' (use [Rs+imm])")
+    base = reg(m.group(1), line_no)
+    offset = int(m.group(2), 0) if m.group(2) else 0
+    if not 0 <= offset <= 15:
+        raise ValueError(f"line {line_no}: memory offset must be 0..15")
+    return base, offset
+
+
 def assemble_line(text, line_no):
+    # "[R0 + 4]" -> "[R0+4]" so the bracketed operand stays one token
+    text = re.sub(r"\[[^\]]*\]", lambda m: m.group(0).replace(" ", ""), text)
     parts = text.replace(",", " ").split()
     mnem = parts[0].upper()
     args = parts[1:]
@@ -53,6 +73,15 @@ def assemble_line(text, line_no):
         if len(args) != 2:
             raise ValueError(f"line {line_no}: CMP needs 'Rs1, Rs2'")
         rs1, low = reg(args[0], line_no), reg(args[1], line_no)
+    elif mnem == "LID":
+        if len(args) != 1:
+            raise ValueError(f"line {line_no}: LID needs 'Rd'")
+        rd = reg(args[0], line_no)
+    elif mnem in ("LD", "ST"):
+        if len(args) != 2:
+            raise ValueError(f"line {line_no}: {mnem} needs 'R, [Rs+imm]'")
+        rd = reg(args[0], line_no)              # LD: destination, ST: data register
+        rs1, low = mem_operand(args[1].upper(), line_no)
     else:  # register-register ops
         if len(args) != 3:
             raise ValueError(f"line {line_no}: {mnem} needs 'Rd, Rs1, Rs2'")
