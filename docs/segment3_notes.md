@@ -67,3 +67,61 @@ Cycle 6 is the proof of parallel execution: one ADD instruction, four different 
 1. **Why it is SIMD and not multicore.** There is one PC and one decoder. Every lane receives the same instruction in the same cycle. The lanes differ only in data, and the data differs only because each lane knows its own ID.
 2. **Speedup.** The same 4-element vector add takes 25 cycles on one lane and 8 cycles on four lanes, about 3.1x. It is not 4x because LID and HALT are fixed overhead that does not shrink with more lanes.
 3. **Why the memory is banked.** FPGA block RAM has at most two ports. Four single-port banks give four accesses per cycle when the lanes hit different banks, which is exactly what a vector
+
+## Checkpoint log
+
+- **What I built:**
+A SIMD processing element array. One program counter, one instruction ROM and
+one dispatch unit form a shared front end, and its decoded instruction is
+broadcast to four lanes. Each lane is only a register file, an ALU and two
+muxes, reusing my Segment 1 modules unchanged. The lanes share a 256-byte
+memory split into four banks with an arbiter in front. I added three
+instructions: LID gives a lane its own ID, LD loads from shared memory and ST
+stores to it. I also added a Python reference model, and the testbench compares
+all 256 memory bytes against it.
+
+**Results:**
+- Vector add of 4 elements ran in 8 cycles on four lanes and 25 cycles on one
+  lane of the same design, about 3.1x fewer cycles. It is not 4x because LID
+  and HALT are fixed overhead.
+- In cycle 6 of the trace, one ADD instruction produced 11, 22, 33 and 44 in
+  the four lanes at the same time.
+- When lanes access consecutive addresses they hit four different banks and
+  are all served in one cycle. When all four hit the same bank, a load took 5
+  cycles instead of 2 and a store took 4 instead of 1.
+- On every run, cycles = instructions + loads + conflict cycles.
+
+**Biggest surprise:**
+How little has to be copied to get parallelism. I did not need four CPUs. Only
+the register file and ALU are repeated; the PC, ROM and decoder exist once. The
+lanes give different results only because each one knows its own ID.
+
+**What would break if every lane had its own PC and instruction memory?**
+(Reasoning, not tested.) It would stop being SIMD and become four small CPUs,
+which is a multicore design. The lanes could drift onto different instructions,
+so there would be no lockstep and the dispatch unit's broadcast would mean
+nothing. It would also cost four ROMs and four decoders instead of one.
+
+**What would break if I removed the `served` register from the dispatch unit?**
+Any instruction with a bank conflict would never finish. The dispatch unit
+would forget which lanes were already granted, so every lane would request
+again each cycle, the lowest lane would win every time, and the others would
+never be served. I tested this: the bank_conflict program timed out and never
+halted. Programs with no conflicts still passed, because all lanes are granted
+in the same cycle.
+
+**Why does a load take two cycles and a store only one?**
+The shared memory is synchronous, like FPGA block RAM. A store is finished at
+the clock edge that ends the grant cycle, because that edge writes the memory.
+A load only gets its data into the memory's output register at that edge, so
+the lane sees it in the next cycle and needs one more edge to write it into its
+own register file.
+
+**Limitations:**
+The 3.1x is a cycle count on a 4-element vector, not a time speedup. Clock
+frequency is not measured until Vivado, and the arbiter may lengthen the
+critical path. The array's front end is not pipelined, so it does not use my
+Segment 2 pipeline. Two lanes storing to the same address is a data race where
+the highest lane wins. There are no branches and no lane masking yet.
+
+- **Waveform evidence:** cycle trace above; VCD at `sim/pe_array_vector_add.vcd`
