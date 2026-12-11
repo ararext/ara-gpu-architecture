@@ -15,7 +15,7 @@ run() {   # run <title> <iverilog args...>
     local title="$1"; shift
     iverilog -g2012 -o sim/_run.vvp "$@" || { echo "COMPILE ERROR: $title"; FAILED=1; return; }
     local out; out=$(vvp sim/_run.vvp 2>&1 | grep -v "Not enough words")
-    echo "$out" | grep -E "===|PASS|FAIL|CPU|single|pipelined|Program|SIMD|result"  # show the interesting lines
+    echo "$out" | grep -E "===|PASS|FAIL|CPU|single|pipelined|Program|SIMD|result|cycles:|simultaneous"  # show the interesting lines
     echo "$out" | grep -qE "FAIL|FAILURE|TIMEOUT" && FAILED=1
     echo
 }
@@ -76,6 +76,9 @@ simd masked_add        programs/masked_data.hex   4     4   11     0         8
 simd abs_diff          programs/absdiff_data.hex  4     4   12     0         8
 simd masked_conflict   programs/gather_data.hex   4     4   12     1         13
 simd mask_none         programs/masked_data.hex   4     4   12     0         8
+
+echo "##### Segment 4 command FIFO #####"
+run "Command FIFO" rtl/command_fifo.v tb/command_fifo_tb.v
 
 rm -f sim/_run.vvp
 if [ "$FAILED" -eq 0 ]; then echo "########## ALL SUITES PASSED ##########"; else echo "########## SOMETHING FAILED ##########"; exit 1; fi
