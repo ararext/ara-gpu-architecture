@@ -17,6 +17,12 @@
 // Memory instructions reuse the ALU as the address adder:
 //   address = R[ra] + imm     comes out on alu_result
 //   store data = R[rb]        comes out on store_data
+//
+// Segment 4: the lane also reports two comparison results for the mask
+// instructions. It does not know whether it is active; masking is done
+// outside the lane, by gating reg_we and the memory request.
+//   alu_zero = 1 when R[ra] == R[rb]   (the ALU runs CMP, i.e. a - b)
+//   cmp_lt   = 1 when R[ra] <  R[rb]   (unsigned, a separate comparator)
 // =====================================================================
 module pe_lane #(
     parameter DATA_WIDTH = 8,
@@ -39,7 +45,8 @@ module pe_lane #(
     input      [DATA_WIDTH-1:0] mem_rdata,  // word returned by shared memory for THIS lane
     output     [DATA_WIDTH-1:0] alu_result, // also the memory address for LD/ST
     output     [DATA_WIDTH-1:0] store_data, // data for ST
-    output                      alu_zero,
+    output                      alu_zero,   // with alu_op = CMP: R[ra] == R[rb]
+    output                      cmp_lt,     // R[ra] < R[rb], unsigned
 
     // ---- Debug tap: {R3, R2, R1, R0} ----
     output     [4*DATA_WIDTH-1:0] regs_dbg
@@ -81,6 +88,9 @@ module pe_lane #(
     );
 
     assign store_data = rdata_b;
+
+    // The 8-bit ALU has no carry output, so "less than" gets its own comparator.
+    assign cmp_lt = (rdata_a < rdata_b);
 
     assign regs_dbg = {u_regs.regs[3], u_regs.regs[2], u_regs.regs[1], u_regs.regs[0]};
 

@@ -11,6 +11,11 @@
 //           ▼
 //   shared_memory         — banked, one access per bank per cycle
 //
+//   thread_mask_reg       — Segment 4: one "active" bit per lane. The lanes
+//                           report their comparison results, the mask
+//                           register stores them, and the dispatch unit
+//                           uses the mask to gate writes and memory requests.
+//
 // If each lane had its own PC and ROM this would be a multicore CPU.
 // It is SIMD because there is exactly one instruction stream.
 //
@@ -44,7 +49,8 @@ module pe_array #(
     output [N_LANES*DATA_WIDTH-1:0]   alu_dbg,      // lane i: [i*8 +: 8]
     output [N_LANES-1:0]              lane_we_dbg,
     output [N_LANES-1:0]              mem_req_dbg,
-    output [N_LANES-1:0]              mem_grant_dbg
+    output [N_LANES-1:0]              mem_grant_dbg,
+    output [N_LANES-1:0]              mask_dbg      // 1 = lane active
 );
 
     // ---------------- shared front end ----------------
@@ -76,6 +82,21 @@ module pe_array #(
     wire               wb_sel, mem_we;
     wire [N_LANES-1:0] lane_we, mem_req, mem_grant, mem_rvalid;
 
+    // ---------------- lane mask (Segment 4) ----------------
+    wire [N_LANES-1:0] lane_mask, lane_eq, lane_lt;
+    wire               mask_en;
+    wire [1:0]         mask_fn;
+
+    thread_mask_reg #(.N_LANES(N_LANES)) u_mask (
+        .clk     (clk),
+        .rst     (rst),
+        .mask_en (mask_en),
+        .mask_fn (mask_fn),
+        .lane_eq (lane_eq),
+        .lane_lt (lane_lt),
+        .mask    (lane_mask)
+    );
+
     dispatch_unit #(.N_LANES(N_LANES)) u_dispatch (
         .clk        (clk),
         .rst        (rst),
@@ -88,6 +109,9 @@ module pe_array #(
         .b_sel      (b_sel),
         .wb_sel     (wb_sel),
         .lane_we    (lane_we),
+        .lane_mask  (lane_mask),
+        .mask_en    (mask_en),
+        .mask_fn    (mask_fn),
         .mem_req    (mem_req),
         .mem_we     (mem_we),
         .mem_grant  (mem_grant),
@@ -120,7 +144,8 @@ module pe_array #(
                 .mem_rdata  (lane_rdata[g*DATA_WIDTH +: DATA_WIDTH]),
                 .alu_result (lane_addr [g*DATA_WIDTH +: DATA_WIDTH]),
                 .store_data (lane_wdata[g*DATA_WIDTH +: DATA_WIDTH]),
-                .alu_zero   (),
+                .alu_zero   (lane_eq[g]),
+                .cmp_lt     (lane_lt[g]),
                 .regs_dbg   (regs_dbg[g*4*DATA_WIDTH +: 4*DATA_WIDTH])
             );
         end
@@ -166,5 +191,6 @@ module pe_array #(
     assign lane_we_dbg   = lane_we;
     assign mem_req_dbg   = mem_req;
     assign mem_grant_dbg = mem_grant;
+    assign mask_dbg      = lane_mask;
 
 endmodule

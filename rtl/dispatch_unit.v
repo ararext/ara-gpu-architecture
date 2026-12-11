@@ -24,6 +24,14 @@
 //   A lane keeps requesting until it is granted. `served` remembers the
 //   lanes that were granted in an earlier cycle of the SAME instruction.
 //   The instruction is finished when every lane has been served.
+//
+// Segment 4: lane masking (see rtl/thread_mask_reg.v)
+//     E  MALL / MEQ Rs1,Rs2 / MLT Rs1,Rs2 / MINV   (function in the rd field)
+//   The mask is applied HERE, in three places, and nowhere else:
+//     1. lane_we    : an inactive lane never writes a register
+//     2. mem_req    : an inactive lane never asks for memory
+//     3. all_served : an inactive lane counts as already served, so the
+//                     instruction does not wait for it
 // =====================================================================
 module dispatch_unit #(
     parameter N_LANES = 4
@@ -44,6 +52,11 @@ module dispatch_unit #(
     // ---- Per-lane register write enables ----
     output     [N_LANES-1:0]  lane_we,
 
+    // ---- Lane mask (Segment 4) ----
+    input      [N_LANES-1:0]  lane_mask,   // 1 = lane is active
+    output                    mask_en,     // a mask instruction executes this cycle
+    output     [1:0]          mask_fn,     // 0 MALL, 1 MEQ, 2 MLT, 3 MINV
+
     // ---- Shared-memory handshake ----
     output     [N_LANES-1:0]  mem_req,
     output                    mem_we,      // 1 = store
@@ -60,10 +73,12 @@ module dispatch_unit #(
 );
 
     localparam OP_ADD  = 4'h1;
+    localparam OP_CMP  = 4'h9;
     localparam OP_MOVI = 4'hA;
     localparam OP_LID  = 4'hB;
     localparam OP_LD   = 4'hC;
     localparam OP_ST   = 4'hD;
+    localparam OP_MASK = 4'hE;
 
     localparam S_RUN  = 2'd0;   // issue the instruction (and memory requests)
     localparam S_WAIT = 2'd1;   // LD only: last lanes' data comes back this cycle
@@ -93,13 +108,17 @@ module dispatch_unit #(
     wire is_lid = (opcode == OP_LID);
     wire is_ld  = (opcode == OP_LD);
     wire is_st  = (opcode == OP_ST);
-    wire is_mem = is_ld | is_st;
+    wire is_mem  = is_ld | is_st;
+    wire is_mask = (opcode == OP_MASK);
 
     // LD/ST use the ALU as "base + offset"; LID passes the lane ID through
     // the ALU exactly the way MOVI passes an immediate through.
-    assign alu_op = is_mem ? OP_ADD  :
-                    is_lid ? OP_MOVI :
-                             base_alu_op;
+    // A mask instruction runs CMP (a - b) so each lane's zero flag says
+    // whether its two registers are equal.
+    assign alu_op = is_mem  ? OP_ADD  :
+                    is_lid  ? OP_MOVI :
+                    is_mask ? OP_CMP  :
+                              base_alu_op;
 
     assign b_sel  = is_lid                  ? 2'd2 :
                     (is_mem | base_use_imm) ? 2'd1 :
@@ -118,16 +137,24 @@ module dispatch_unit #(
     reg  [N_LANES-1:0] served;
 
     wire run        = (state == S_RUN) & ~rst;          // no memory traffic during reset
-    wire all_served = &(served | mem_grant);
+    // An inactive lane is treated as already served: nobody waits for it.
+    wire all_served = &(served | mem_grant | ~lane_mask);
 
-    assign mem_req  = (run & is_mem) ? ~served : {N_LANES{1'b0}};
+    // Only active lanes that have not been served yet ask for memory.
+    assign mem_req  = (run & is_mem) ? (~served & lane_mask) : {N_LANES{1'b0}};
     assign mem_wait = run & is_mem & ~all_served;
 
     // When does each lane write its register file?
     //   LD            : in the cycle ITS data comes back (per lane)
     //   ALU/MOVI/LID  : all lanes together, in the single RUN cycle
-    assign lane_we  = is_ld ? mem_rvalid
-                            : {N_LANES{run & (base_reg_write | is_lid)}};
+    //   inactive lane : never
+    assign lane_we  = (is_ld ? mem_rvalid
+                             : {N_LANES{run & (base_reg_write | is_lid)}}) & lane_mask;
+
+    // Mask instructions take one cycle and are never masked themselves:
+    // an inactive lane must be able to become active again.
+    assign mask_en  = run & is_mask;
+    assign mask_fn  = instr[7:6];
 
     assign instr_done = (run & ~is_mem & ~base_halt)   // 1-cycle instructions
                       | (run & is_st & all_served)     // store: last lane granted

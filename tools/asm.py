@@ -17,6 +17,13 @@ Segment 3 additions (PE array only; the Segment 1/2 CPUs treat them as NOP):
     LID  Rd             ; Rd = this lane's ID (0..N-1)
     LD   Rd, [Rs+imm]   ; Rd = mem[Rs + imm]      imm is 0..15, "[Rs]" means +0
     ST   Rs, [Rb+imm]   ; mem[Rb + imm] = Rs      Rs is encoded in the rd field
+
+Segment 4 additions (lane mask, PE array only). All four share opcode E;
+the rd field holds the function code:
+    MALL                ; 0: every lane active
+    MEQ  Rs1, Rs2       ; 1: lane active where Rs1 == Rs2
+    MLT  Rs1, Rs2       ; 2: lane active where Rs1 <  Rs2 (unsigned)
+    MINV                ; 3: flip the mask (then-lanes <-> else-lanes)
 """
 import re
 import sys
@@ -25,7 +32,9 @@ OPCODES = {
     "NOP": 0x0, "ADD": 0x1, "SUB": 0x2, "MUL": 0x3, "AND": 0x4,
     "OR": 0x5, "XOR": 0x6, "SHL": 0x7, "SHR": 0x8, "CMP": 0x9,
     "MOVI": 0xA, "LID": 0xB, "LD": 0xC, "ST": 0xD, "HALT": 0xF,
+    "MALL": 0xE, "MEQ": 0xE, "MLT": 0xE, "MINV": 0xE,
 }
+MASK_FN = {"MALL": 0, "MEQ": 1, "MLT": 2, "MINV": 3}   # goes in the rd field
 REG_OPS = {"ADD", "SUB", "MUL", "AND", "OR", "XOR", "SHL", "SHR"}
 
 
@@ -72,6 +81,15 @@ def assemble_line(text, line_no):
     elif mnem == "CMP":
         if len(args) != 2:
             raise ValueError(f"line {line_no}: CMP needs 'Rs1, Rs2'")
+        rs1, low = reg(args[0], line_no), reg(args[1], line_no)
+    elif mnem in ("MALL", "MINV"):
+        if args:
+            raise ValueError(f"line {line_no}: {mnem} takes no operands")
+        rd = MASK_FN[mnem]
+    elif mnem in ("MEQ", "MLT"):
+        if len(args) != 2:
+            raise ValueError(f"line {line_no}: {mnem} needs 'Rs1, Rs2'")
+        rd = MASK_FN[mnem]
         rs1, low = reg(args[0], line_no), reg(args[1], line_no)
     elif mnem == "LID":
         if len(args) != 1:

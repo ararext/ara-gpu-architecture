@@ -6,9 +6,9 @@ cd "$(dirname "$0")"
 
 SRC="rtl/alu.v rtl/register_file.v rtl/program_counter.v rtl/instruction_memory.v \
 rtl/control_unit.v rtl/cpu_top.v rtl/cpu_pipelined.v"
-# Segment 3 reuses the Segment 1 modules and adds four files.
+# Segment 3 reuses the Segment 1 modules and adds four files. Segment 4 adds the mask register.
 SRC3="rtl/alu.v rtl/register_file.v rtl/program_counter.v rtl/instruction_memory.v \
-rtl/control_unit.v rtl/shared_memory.v rtl/pe_lane.v rtl/dispatch_unit.v rtl/pe_array.v"
+rtl/control_unit.v rtl/shared_memory.v rtl/thread_mask_reg.v rtl/pe_lane.v rtl/dispatch_unit.v rtl/pe_array.v"
 FAILED=0
 
 run() {   # run <title> <iverilog args...>
@@ -33,7 +33,8 @@ echo "##### Assembling programs #####"
 python3 tools/asm.py programs/segment1.asm      sim/program.hex
 python3 tools/asm.py programs/hazard_chain.asm  sim/hazard_chain.hex
 python3 tools/asm.py programs/independent.asm   sim/independent.hex
-for p in vector_add scale_add bank_conflict scalar_vector_add; do
+for p in vector_add scale_add bank_conflict scalar_vector_add \
+         masked_add abs_diff masked_conflict mask_none; do
     python3 tools/asm.py programs/$p.asm sim/$p.hex
 done
 echo
@@ -67,6 +68,14 @@ simd vector_add        programs/vec_data.hex     4     4   8      0         8
 simd scale_add         programs/vec_data.hex     4     4   10     0         8
 simd bank_conflict     programs/gather_data.hex  4     4   15     6         15
 simd scalar_vector_add programs/vec_data.hex     1     5   25     0         8
+
+echo "##### Segment 4 lane masking #####"
+run "Mask register" rtl/thread_mask_reg.v tb/thread_mask_reg_tb.v
+#    name              initial memory             lanes pcw cycles conflicts show
+simd masked_add        programs/masked_data.hex   4     4   11     0         8
+simd abs_diff          programs/absdiff_data.hex  4     4   12     0         8
+simd masked_conflict   programs/gather_data.hex   4     4   12     1         13
+simd mask_none         programs/masked_data.hex   4     4   12     0         8
 
 rm -f sim/_run.vvp
 if [ "$FAILED" -eq 0 ]; then echo "########## ALL SUITES PASSED ##########"; else echo "########## SOMETHING FAILED ##########"; exit 1; fi

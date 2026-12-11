@@ -9,6 +9,9 @@ with no clocks, no arbiter and no banks, and writes the final 256-byte
 shared-memory image. The testbench compares the RTL's memory against it,
 byte for byte. Because this model shares no code with the Verilog, a bug
 has to be made twice, in two different languages, to slip through.
+
+Segment 4: the model also keeps one "active" flag per lane. An inactive
+lane skips every register write and every store.
 """
 import sys
 
@@ -34,14 +37,28 @@ def alu(op, a, b):
 
 def run(prog, mem, n_lanes):
     regs = [[0, 0, 0, 0] for _ in range(n_lanes)]
+    active = [True] * n_lanes                           # the lane mask
     pc = 0
     while True:
         w = prog[pc]
         op, rd, rs1, low = w >> 8, (w >> 6) & 3, (w >> 4) & 3, w & 15
         if op == 0xF:                                   # HALT
             return regs
+        if op == 0xE:                                   # mask instructions (function in rd)
+            if rd == 0:                                 # MALL
+                active = [True] * n_lanes
+            elif rd == 1:                               # MEQ
+                active = [r[rs1] == r[low & 3] for r in regs]
+            elif rd == 2:                               # MLT (unsigned)
+                active = [r[rs1] < r[low & 3] for r in regs]
+            else:                                       # MINV
+                active = [not a for a in active]
+            pc += 1
+            continue
         before = list(mem)                              # loads see memory as it was
         for lane in range(n_lanes):                     # lowest lane first, like the arbiter
+            if not active[lane]:                        # masked lane: instruction has no effect
+                continue
             r = regs[lane]
             if 0x1 <= op <= 0x8:
                 r[rd] = alu(op, r[rs1], r[low & 3])

@@ -8,6 +8,8 @@
 //   3. the expected cycle and conflict counts, when given.
 // With TRACE=1 it prints one line per clock cycle, which is the
 // "all lanes active in the same cycle" evidence for the checkpoint.
+// The mask column (Segment 4) shows which lanes are active in that cycle.
+// MASK in the trace is any of MALL / MEQ / MLT / MINV (they share opcode E).
 //
 // Parameters (override with -Ppe_array_tb.NAME=... like pipeline_tb):
 //   NAME, PROG (program hex), DATA (initial memory), EXPECT (golden memory),
@@ -34,13 +36,13 @@ module pe_array_tb;
     wire [11:0]         instr;
     wire [LANES*32-1:0] regs;
     wire [LANES*8-1:0]  alu;
-    wire [LANES-1:0]    lane_we, mem_req, mem_grant;
+    wire [LANES-1:0]    lane_we, mem_req, mem_grant, mask;
 
     pe_array #(.N_LANES(LANES), .PC_WIDTH(PCW), .PROG_FILE(PROG), .DATA_FILE(DATA)) dut (
         .clk(clk), .rst(rst), .halted(halted),
         .cycle_cnt(cycle_cnt), .instr_cnt(instr_cnt), .load_cnt(load_cnt), .conflict_cnt(conflict_cnt),
         .pc_dbg(pc), .instr_dbg(instr), .regs_dbg(regs), .alu_dbg(alu),
-        .lane_we_dbg(lane_we), .mem_req_dbg(mem_req), .mem_grant_dbg(mem_grant));
+        .lane_we_dbg(lane_we), .mem_req_dbg(mem_req), .mem_grant_dbg(mem_grant), .mask_dbg(mask));
 
     always #5 clk = ~clk;
 
@@ -60,7 +62,8 @@ module pe_array_tb;
             4'h3: mnemonic = "MUL ";  4'h4: mnemonic = "AND ";  4'h5: mnemonic = "OR  ";
             4'h6: mnemonic = "XOR ";  4'h7: mnemonic = "SHL ";  4'h8: mnemonic = "SHR ";
             4'h9: mnemonic = "CMP ";  4'hA: mnemonic = "MOVI";  4'hB: mnemonic = "LID ";
-            4'hC: mnemonic = "LD  ";  4'hD: mnemonic = "ST  ";  4'hF: mnemonic = "HALT";
+            4'hC: mnemonic = "LD  ";  4'hD: mnemonic = "ST  ";  4'hE: mnemonic = "MASK";
+            4'hF: mnemonic = "HALT";
             default: mnemonic = "??? ";
         endcase
     endfunction
@@ -74,8 +77,8 @@ module pe_array_tb;
         if (!rst && !halted) begin
             cyc = cyc + 1;
             if (TRACE) begin
-                $write("  %3d  %2d  %03h %s  %b  %b  %b  |", cyc, pc, instr, mnemonic(instr[11:8]),
-                       mem_req, mem_grant, lane_we);
+                $write("  %3d  %2d  %03h %s  %b  %b  %b  %b  |", cyc, pc, instr, mnemonic(instr[11:8]),
+                       mask, mem_req, mem_grant, lane_we);
                 for (l = 0; l < LANES; l = l + 1) $write(" %4d", alu[l*8 +: 8]);
                 $write("\n");
             end
@@ -96,7 +99,7 @@ module pe_array_tb;
 
         $display("=== SIMD PE array: %0s  (%0d lane%0s) ===", NAME, LANES, LANES == 1 ? "" : "s");
         if (TRACE) begin
-            $display("  cyc  pc  instr      req   gnt   we   | ALU output of lane 0..%0d", LANES - 1);
+            $display("  cyc  pc  instr      mask  req   gnt   we   | ALU output of lane 0..%0d", LANES - 1);
         end
 
         repeat (2) @(negedge clk);
