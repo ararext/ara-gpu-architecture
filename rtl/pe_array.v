@@ -19,6 +19,11 @@
 // If each lane had its own PC and ROM this would be a multicore CPU.
 // It is SIMD because there is exactly one instruction stream.
 //
+// Segment 4: with START_HALTED = 1 the array sits idle after reset. A
+// one-cycle `start` pulse makes the shared PC jump to `start_addr` (this
+// is the first use of the PC's jump port) and runs from there until HALT.
+// Lane registers and shared memory are NOT cleared between kernels.
+//
 // Counters (same idea as Segment 2's cycles = retired + 3 + stalls):
 //   cycle_cnt = instr_cnt + load_cnt + conflict_cnt
 //     instr_cnt    : instructions executed, HALT included
@@ -30,12 +35,15 @@ module pe_array #(
     parameter DATA_WIDTH = 8,
     parameter PC_WIDTH   = 4,
     parameter BANK_BITS  = 2,                 // 4 memory banks
+    parameter START_HALTED = 0,               // 1 = wait for `start` (controller mode)
     parameter PROG_FILE  = "program.hex",
     parameter DATA_FILE  = ""                 // initial shared-memory image
 ) (
     input                             clk,
     input                             rst,
-    output                            halted,
+    input                             start,        // pulse: run the kernel at start_addr
+    input  [PC_WIDTH-1:0]             start_addr,
+    output                            halted,       // idle: no kernel running
 
     output reg [15:0]                 cycle_cnt,
     output reg [15:0]                 instr_cnt,
@@ -62,8 +70,8 @@ module pe_array #(
         .clk       (clk),
         .rst       (rst),
         .hold      (pc_hold),
-        .jump      (1'b0),
-        .jump_addr ({PC_WIDTH{1'b0}}),
+        .jump      (start & halted),          // only an idle array accepts a start
+        .jump_addr (start_addr),
         .pc        (pc)
     );
 
@@ -97,7 +105,7 @@ module pe_array #(
         .mask    (lane_mask)
     );
 
-    dispatch_unit #(.N_LANES(N_LANES)) u_dispatch (
+    dispatch_unit #(.N_LANES(N_LANES), .START_HALTED(START_HALTED)) u_dispatch (
         .clk        (clk),
         .rst        (rst),
         .instr      (instr),
@@ -116,6 +124,7 @@ module pe_array #(
         .mem_we     (mem_we),
         .mem_grant  (mem_grant),
         .mem_rvalid (mem_rvalid),
+        .start      (start),
         .pc_hold    (pc_hold),
         .instr_done (instr_done),
         .is_load    (is_load),

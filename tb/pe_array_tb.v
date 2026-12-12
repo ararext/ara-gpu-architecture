@@ -39,7 +39,7 @@ module pe_array_tb;
     wire [LANES-1:0]    lane_we, mem_req, mem_grant, mask;
 
     pe_array #(.N_LANES(LANES), .PC_WIDTH(PCW), .PROG_FILE(PROG), .DATA_FILE(DATA)) dut (
-        .clk(clk), .rst(rst), .halted(halted),
+        .clk(clk), .rst(rst), .start(1'b0), .start_addr({PCW{1'b0}}), .halted(halted),
         .cycle_cnt(cycle_cnt), .instr_cnt(instr_cnt), .load_cnt(load_cnt), .conflict_cnt(conflict_cnt),
         .pc_dbg(pc), .instr_dbg(instr), .regs_dbg(regs), .alu_dbg(alu),
         .lane_we_dbg(lane_we), .mem_req_dbg(mem_req), .mem_grant_dbg(mem_grant), .mask_dbg(mask));

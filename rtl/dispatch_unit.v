@@ -32,9 +32,18 @@
 //     2. mem_req    : an inactive lane never asks for memory
 //     3. all_served : an inactive lane counts as already served, so the
 //                     instruction does not wait for it
+//
+// Segment 4: start / stop under a controller (see rtl/gpu_controller_fsm.v)
+//   START_HALTED = 0 : run from address 0 after reset (Segment 3 behaviour)
+//   START_HALTED = 1 : wait in S_HALT after reset until `start` pulses
+//   A `start` pulse while halted moves the sequencer back to S_RUN and
+//   switches every lane on again (it acts as a built-in MALL), so one
+//   kernel can never leave lanes switched off for the next one.
+//   HALT therefore means "this kernel is finished", not "stop for ever".
 // =====================================================================
 module dispatch_unit #(
-    parameter N_LANES = 4
+    parameter N_LANES      = 4,
+    parameter START_HALTED = 0
 ) (
     input                     clk,
     input                     rst,
@@ -64,6 +73,7 @@ module dispatch_unit #(
     input      [N_LANES-1:0]  mem_rvalid,
 
     // ---- Sequencing / status ----
+    input                     start,       // pulse: leave S_HALT and run again
     output                    pc_hold,     // freeze the shared PC this cycle
     output                    instr_done,  // the current instruction finishes this cycle
     output                    is_load,     // current instruction is LD
@@ -153,8 +163,10 @@ module dispatch_unit #(
 
     // Mask instructions take one cycle and are never masked themselves:
     // an inactive lane must be able to become active again.
-    assign mask_en  = run & is_mask;
-    assign mask_fn  = instr[7:6];
+    // Starting a new kernel also forces the mask back to "all active".
+    wire   restart  = start & (state == S_HALT);
+    assign mask_en  = (run & is_mask) | restart;
+    assign mask_fn  = restart ? 2'd0 : instr[7:6];
 
     assign instr_done = (run & ~is_mem & ~base_halt)   // 1-cycle instructions
                       | (run & is_st & all_served)     // store: last lane granted
@@ -165,7 +177,7 @@ module dispatch_unit #(
 
     always @(posedge clk or posedge rst) begin
         if (rst) begin
-            state  <= S_RUN;
+            state  <= START_HALTED ? S_HALT : S_RUN;
             served <= {N_LANES{1'b0}};
         end else begin
             case (state)
@@ -181,7 +193,7 @@ module dispatch_unit #(
                     end
                 end
                 S_WAIT:  state <= S_RUN;
-                default: state <= S_HALT;
+                default: state <= restart ? S_RUN : S_HALT;   // S_HALT: wait for start
             endcase
         end
     end

@@ -9,13 +9,16 @@ rtl/control_unit.v rtl/cpu_top.v rtl/cpu_pipelined.v"
 # Segment 3 reuses the Segment 1 modules and adds four files. Segment 4 adds the mask register.
 SRC3="rtl/alu.v rtl/register_file.v rtl/program_counter.v rtl/instruction_memory.v \
 rtl/control_unit.v rtl/shared_memory.v rtl/thread_mask_reg.v rtl/pe_lane.v rtl/dispatch_unit.v rtl/pe_array.v"
+# Segment 4 top level: the array plus FIFOs, scheduler and controller.
+SRC4="$SRC3 rtl/command_fifo.v rtl/scheduler.v rtl/gpu_controller_fsm.v rtl/gpu_top.v"
+KERNELS="k_add k_double k_clamp k_snap_d k_snap_e"
 FAILED=0
 
 run() {   # run <title> <iverilog args...>
     local title="$1"; shift
     iverilog -g2012 -o sim/_run.vvp "$@" || { echo "COMPILE ERROR: $title"; FAILED=1; return; }
     local out; out=$(vvp sim/_run.vvp 2>&1 | grep -v "Not enough words")
-    echo "$out" | grep -E "===|PASS|FAIL|CPU|single|pipelined|Program|SIMD|result|cycles:|simultaneous"  # show the interesting lines
+    echo "$out" | grep -E "===|PASS|FAIL|CPU|single|pipelined|Program|SIMD|result|cycles:|simultaneous|Phase|command |GPU totals|transitions|C = "  # show the interesting lines
     echo "$out" | grep -qE "FAIL|FAILURE|TIMEOUT" && FAILED=1
     echo
 }
@@ -34,9 +37,11 @@ python3 tools/asm.py programs/segment1.asm      sim/program.hex
 python3 tools/asm.py programs/hazard_chain.asm  sim/hazard_chain.hex
 python3 tools/asm.py programs/independent.asm   sim/independent.hex
 for p in vector_add scale_add bank_conflict scalar_vector_add \
-         masked_add abs_diff masked_conflict mask_none; do
+         masked_add abs_diff masked_conflict mask_none $KERNELS; do
     python3 tools/asm.py programs/$p.asm sim/$p.hex
 done
+# One ROM image holding all five kernels, 8 instructions apart.
+python3 tools/pack_kernels.py sim/kernels.hex 8 $(for k in $KERNELS; do echo sim/$k.hex; done)
 echo
 
 echo "##### Segment 1 unit + integration tests #####"
@@ -79,6 +84,17 @@ simd mask_none         programs/masked_data.hex   4     4   12     0         8
 
 echo "##### Segment 4 command FIFO #####"
 run "Command FIFO" rtl/command_fifo.v tb/command_fifo_tb.v
+
+echo "##### Segment 4 scheduler + controller #####"
+run "Scheduler"      rtl/scheduler.v tb/scheduler_tb.v
+run "Controller FSM" rtl/gpu_controller_fsm.v tb/gpu_controller_fsm_tb.v
+
+echo "##### Segment 4 GPU top (two queues -> scheduler -> controller -> PE array) #####"
+# The reference model runs the kernels in the order round-robin must produce:
+#   add(0)  snap D(24)  double(8)  snap E(32)  clamp(16)  snap D(24)
+python3 tools/simd_ref.py sim/kernels.hex programs/kernel_data.hex 4 sim/kernels.exp 0 24 8 32 16 24 > /dev/null \
+    || { echo "REFERENCE MODEL ERROR: kernels"; FAILED=1; }
+run "GPU top" $SRC4 tb/gpu_top_tb.v
 
 rm -f sim/_run.vvp
 if [ "$FAILED" -eq 0 ]; then echo "########## ALL SUITES PASSED ##########"; else echo "########## SOMETHING FAILED ##########"; exit 1; fi

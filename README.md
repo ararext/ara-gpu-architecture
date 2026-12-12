@@ -18,7 +18,9 @@ That distinction is intentional and documented — see `docs/`.
 - [x] **Segment 3 — SIMD PE array**: one shared fetch/decode driving 4 lanes in
       lockstep, banked shared memory with an arbiter, LID/LD/ST instructions, and a
       Python reference model — see `docs/segment3_notes.md`.
-- [ ] Segment 4 — GPU execution model (FSM, FIFO, thread masking)
+- [x] **Segment 4 — GPU execution model**: per-lane masking (MALL/MEQ/MLT/MINV),
+      a command FIFO, a round-robin scheduler over two queues, and a controller FSM
+      that runs queued kernels on the PE array — see `docs/segment4_notes.md`.
 - [ ] Segment 5 — Graphics & rasterization
 - [ ] Segment 6 — Verification / regression suite
 - [ ] Segment 7 — FPGA deployment
@@ -32,11 +34,15 @@ gpu-project/
 │                        control_unit, cpu_top (single-cycle)
 │             Segment 2: cpu_pipelined
 │             Segment 3: shared_memory, pe_lane, dispatch_unit, pe_array
-├── tb/       Testbenches: unit tests, cpu_tb, pipeline_tb, shared_memory_tb,
-│             pe_lane_tb, pe_array_tb
-├── programs/ Test programs in readable assembly (.asm) and memory images (.hex)
+│             Segment 4: thread_mask_reg, command_fifo, scheduler,
+│                        gpu_controller_fsm, gpu_top
+├── tb/       Testbenches, one per module plus system tests
+│             (pipeline_tb, pe_array_tb, gpu_top_tb)
+├── programs/ Test programs and kernels in readable assembly (.asm),
+│             and initial memory images (.hex)
 ├── tools/    asm.py — assembler (.asm -> .hex)
 │             simd_ref.py — golden reference model for the PE array
+│             pack_kernels.py — packs several kernels into one ROM image
 ├── sim/      Assembled .hex programs, expected images, waveforms (generated)
 ├── docs/     Program listings, checkpoint notes, design decisions
 └── run_tests.sh   One-command regression: assemble + run every testbench
@@ -53,8 +59,19 @@ Opcodes: `1`=ADD `2`=SUB `3`=MUL `4`=AND `5`=OR `6`=XOR `7`=SHL `8`=SHR
 is in `docs/program_listing.md`.
 
 PE array only (Segment 3): `B`=LID (rd = lane ID), `C`=LD (`LD Rd, [Rs+imm]`),
-`D`=ST (`ST Rs, [Rb+imm]`, data register in the rd field). The Segment 1/2 CPUs
-treat these as NOP.
+`D`=ST (`ST Rs, [Rb+imm]`, data register in the rd field).
+
+PE array only (Segment 4): `E` = lane mask, with the function in the rd field:
+`MALL` (all lanes active), `MEQ Rs1, Rs2` (active where equal),
+`MLT Rs1, Rs2` (active where less, unsigned), `MINV` (flip the mask).
+
+The Segment 1/2 CPUs treat opcodes B to E as NOP.
+
+## GPU commands (Segment 4)
+
+`gpu_top` has two command queues. A command is one byte whose low 6 bits are the
+start address of a kernel in the instruction ROM. Kernels are small programs
+ending in `HALT`; `tools/pack_kernels.py` places kernel k at address 8k.
 
 ## Quick start (runs everything)
 
@@ -91,9 +108,23 @@ python3 tools/simd_ref.py sim/vector_add.hex programs/vec_data.hex 4 sim/vector_
 iverilog -g2012 -o sim/pe_array.vvp \
     rtl/alu.v rtl/register_file.v rtl/program_counter.v \
     rtl/instruction_memory.v rtl/control_unit.v rtl/shared_memory.v \
-    rtl/pe_lane.v rtl/dispatch_unit.v rtl/pe_array.v \
+    rtl/thread_mask_reg.v rtl/pe_lane.v rtl/dispatch_unit.v rtl/pe_array.v \
     tb/pe_array_tb.v
 vvp -n sim/pe_array.vvp
+
+# Segment 4: command FIFO on its own
+iverilog -g2012 -o sim/fifo.vvp rtl/command_fifo.v tb/command_fifo_tb.v
+vvp -n sim/fifo.vvp
+
+# Segment 4: the whole GPU (run `bash run_tests.sh` once first, so that
+# sim/kernels.hex and sim/kernels.exp exist)
+iverilog -g2012 -o sim/gpu_top.vvp \
+    rtl/alu.v rtl/register_file.v rtl/program_counter.v \
+    rtl/instruction_memory.v rtl/control_unit.v rtl/shared_memory.v \
+    rtl/thread_mask_reg.v rtl/pe_lane.v rtl/dispatch_unit.v rtl/pe_array.v \
+    rtl/command_fifo.v rtl/scheduler.v rtl/gpu_controller_fsm.v rtl/gpu_top.v \
+    tb/gpu_top_tb.v
+vvp -n sim/gpu_top.vvp
 ```
 
 All suites currently pass. View waveforms with `gtkwave sim/cpu_tb.vcd` after

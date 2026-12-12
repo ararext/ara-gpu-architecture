@@ -2,7 +2,7 @@
 """
 simd_ref.py — golden reference model for the Segment 3 PE array.
 
-Usage:  python3 tools/simd_ref.py program.hex data.hex N_LANES expected.hex
+Usage:  python3 tools/simd_ref.py program.hex data.hex N_LANES expected.hex [start ...]
 
 It executes the assembled program the way the ISA says it should behave,
 with no clocks, no arbiter and no banks, and writes the final 256-byte
@@ -12,6 +12,13 @@ has to be made twice, in two different languages, to slip through.
 
 Segment 4: the model also keeps one "active" flag per lane. An inactive
 lane skips every register write and every store.
+
+Segment 4 (controller): optional start addresses run several kernels one
+after another, in the order given, the way the GPU controller does. Each
+kernel runs from its start address to HALT. Shared memory and the lane
+registers carry over from one kernel to the next; the mask is switched
+back to "all active" at the start of each. With no start address the
+program runs once from address 0, as before.
 """
 import sys
 
@@ -35,10 +42,9 @@ def alu(op, a, b):
     }[op] & 0xFF
 
 
-def run(prog, mem, n_lanes):
-    regs = [[0, 0, 0, 0] for _ in range(n_lanes)]
-    active = [True] * n_lanes                           # the lane mask
-    pc = 0
+def run(prog, mem, regs, pc):
+    n_lanes = len(regs)
+    active = [True] * n_lanes                           # the lane mask, reset per kernel
     while True:
         w = prog[pc]
         op, rd, rs1, low = w >> 8, (w >> 6) & 3, (w >> 4) & 3, w & 15
@@ -74,12 +80,15 @@ def run(prog, mem, n_lanes):
 
 
 def main():
-    if len(sys.argv) != 5:
+    if len(sys.argv) < 5:
         print(__doc__)
         sys.exit(1)
     prog = load_hex(sys.argv[1], 64)
     mem = load_hex(sys.argv[2], 256)
-    run(prog, mem, int(sys.argv[3]))
+    regs = [[0, 0, 0, 0] for _ in range(int(sys.argv[3]))]
+    starts = [int(a, 0) for a in sys.argv[5:]] or [0]
+    for start in starts:                                # one kernel per command
+        run(prog, mem, regs, start)
     with open(sys.argv[4], "w") as f:
         f.write("\n".join(f"{b:02x}" for b in mem) + "\n")
     print(f"reference model: expected memory -> {sys.argv[4]}")
